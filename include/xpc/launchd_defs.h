@@ -41,14 +41,59 @@ typedef enum {
         XPC_PROCESS_SERVICE_KILL,
         // Darling's own: the XPC services in a directory join the caller's
         // domain (the path is under XPC_PROCESS_ROUTINE_KEY_PATH).
-        XPC_PROCESS_ADD_SERVICES_DIRECTORY
+        XPC_PROCESS_ADD_SERVICES_DIRECTORY,
+        XPC_PROCESS_GET_USER_SERVICE_VERSION,
+        XPC_PROCESS_REMOVE_USER_SERVICE,
+        XPC_PROCESS_SERVICE_KICKSTART = 702
 } xpc_jetsam_t;
+
+enum xpc_launch_service_stats_routine {
+        XPC_LAUNCH_SERVICE_STATS_COPY = 902,
+        XPC_LAUNCH_SERVICE_STATS_ENABLE = 905,
+        XPC_LAUNCH_SERVICE_STATS_DISABLE = 906,
+};
+
+#define XPC_LAUNCH_SERVICE_STATS_ENTITLEMENT "com.apple.private.xpc.launchd.service-stats"
+#define XPC_LAUNCH_SERVICE_STATS_MONITOR "monitor_id"
+#define XPC_LAUNCH_SERVICE_STATS_CAPACITY "capacity"
+#define XPC_LAUNCH_SERVICE_STATS_VERSION "version"
+#define XPC_LAUNCH_SERVICE_STATS_RECORDS "records"
+#define XPC_LAUNCH_SERVICE_STATS_LABELS "labels"
+#define XPC_LAUNCH_SERVICE_STATS_DROPPED "dropped_count"
+#define XPC_LAUNCH_SERVICE_STATS_LABEL_INDEX "label_idx"
+#define XPC_LAUNCH_SERVICE_STATS_SPAWN_TIME "spawn_timestamp"
+#define XPC_LAUNCH_SERVICE_STATS_EXIT_TIME "exit_timestamp"
+#define XPC_LAUNCH_SERVICE_STATS_EXIT_NAMESPACE "exit_reason_namespace"
+#define XPC_LAUNCH_SERVICE_STATS_EXIT_CODE "exit_reason_code"
+#define XPC_LAUNCH_SERVICE_STATS_TIME_TO_RELAUNCH "last_ttr"
+
+enum xpc_launch_service_stats_status {
+        XPC_LAUNCH_SERVICE_STATS_DENIED = 144,
+};
 
 typedef enum {
         XPC_EVENT_PUBLISHER_ACTION_ADD,
         XPC_EVENT_PUBLISHER_ACTION_REMOVE,
         XPC_EVENT_PUBLISHER_ACTION_INITIAL_BARRIER
 } xpc_event_publisher_action_t;
+
+enum xpc_service_domain {
+        XPC_SERVICE_DOMAIN_SYSTEM = 1,
+        XPC_SERVICE_DOMAIN_USER = 2,
+        XPC_SERVICE_DOMAIN_PROCESS = 5,
+        XPC_SERVICE_DOMAIN_CURRENT = 6,
+        XPC_SERVICE_DOMAIN_GUI = 8,
+};
+
+enum xpc_service_kickstart_flags {
+        XPC_SERVICE_KICKSTART_SUSPENDED = 1 << 0,
+        XPC_SERVICE_KICKSTART_REPLACE = 1 << 1,
+};
+
+enum xpc_service_kickstart_error {
+        XPC_SERVICE_KICKSTART_NO_SERVICE = 113,
+        XPC_SERVICE_KICKSTART_NO_DOMAIN = 125,
+};
 
 #define XPC_SERVICE_TYPE_BUNDLED 0xBADDCAFE
 #define XPC_SERVICE_TYPE_LAUNCHD 0xBABECAFE
@@ -71,11 +116,13 @@ typedef enum {
 #define XPC_PROCESS_ROUTINE_KEY_HANDLE "XPC process key handle"
 #define XPC_PROCESS_ROUTINE_KEY_NAME "XPC process key name"
 #define XPC_PROCESS_ROUTINE_KEY_PATH "XPC process key path"
+#define XPC_PROCESS_ROUTINE_KEY_VERSION "XPC process key version"
 #define XPC_PROCESS_ROUTINE_KEY_ARGV "XPC process key argv"
 #define XPC_PROCESS_ROUTINE_KEY_TYPE "XPC process key type"
 #define XPC_PROCESS_ROUTINE_KEY_OP "XPC process key op"
 #define XPC_PROCESS_ROUTINE_KEY_PID "XPC process key pid"
 #define XPC_PROCESS_ROUTINE_KEY_RCDATA "XPC process key rcdata"
+#define XPC_PROCESS_ROUTINE_KEY_FLAGS "XPC process key flags"
 #define XPC_PROCESS_ROUTINE_KEY_SIGNAL "XPC process key signal"
 #define XPC_PROCESS_ROUTINE_KEY_PRIORITY_BAND "XPC process key priority band"
 #define XPC_PROCESS_ROUTINE_KEY_MEMORY_LIMIT "XPC process key memory limit"
