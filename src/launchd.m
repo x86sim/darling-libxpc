@@ -21,6 +21,48 @@
 #import <launch.h>
 #import <xpc/util.h>
 #import <xpc/private.h>
+#import <xpc/launchd.h>
+#import <xpc/launch-errors.h>
+#import <xpc/private/pipe.h>
+#include <bootstrap.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdlib.h>
+#import <xpc/launchd_defs.h>
+#import <xpc/objects/bundle.h>
+#import <xpc/private/pipe.h>
+#import <servers/bootstrap.h>
+#include <errno.h>
+#include <string.h>
+
+/* Launchd owns this request and identifies the user from the Mach audit token. */
+static int user_service_request(const char* name, unsigned int operation, xpc_object_t* reply) {
+	if (!name || !*name) {
+		return EINVAL;
+	}
+
+	xpc_bundle_services_register_loaded();
+	xpc_pipe_t pipe = xpc_pipe_create_from_port(bootstrap_port, 0);
+	if (!pipe) {
+		return EPIPE;
+	}
+
+	xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+	if (!request) {
+		xpc_release(pipe);
+		return ENOMEM;
+	}
+	xpc_dictionary_set_uint64(request, XPC_PROCESS_ROUTINE_KEY_OP, operation);
+	xpc_dictionary_set_string(request, XPC_PROCESS_ROUTINE_KEY_NAME, name);
+
+	int status = xpc_pipe_routine(pipe, request, reply);
+	xpc_release(request);
+	xpc_release(pipe);
+	if (status == 0) {
+		status = *reply ? (int)xpc_dictionary_get_uint64(*reply, XPC_PROCESS_ROUTINE_KEY_ERROR) : EIO;
+	}
+	return status;
+}
 
 //
 // private C API
@@ -37,6 +79,155 @@ xpc_object_t _launch_msg2(xpc_object_t request, int type, uint64_t handle) {
 	xpc_stub();
 	return NULL;
 };
+
+static int launchServiceStatsRequest(enum xpc_launch_service_stats_routine operation,
+		const char* monitor, uint32_t capacity, uint32_t version, xpc_object_t* output) {
+	if (!monitor || !*monitor || (operation != XPC_LAUNCH_SERVICE_STATS_DISABLE && !capacity)) {
+		return EINVAL;
+	}
+	xpc_pipe_t pipe = xpc_pipe_create_from_port(bootstrap_port, 0);
+	if (!pipe) {
+		return EIO;
+	}
+	xpc_object_t request = xpc_dictionary_create(NULL, NULL, 0);
+	if (!request) {
+		xpc_release(pipe);
+		return ENOMEM;
+	}
+	xpc_dictionary_set_uint64(request, XPC_PROCESS_ROUTINE_KEY_OP, operation);
+	xpc_dictionary_set_string(request, XPC_LAUNCH_SERVICE_STATS_MONITOR, monitor);
+	if (operation != XPC_LAUNCH_SERVICE_STATS_DISABLE) {
+		xpc_dictionary_set_uint64(request, XPC_LAUNCH_SERVICE_STATS_CAPACITY, capacity);
+	}
+	if (operation == XPC_LAUNCH_SERVICE_STATS_COPY) {
+		xpc_dictionary_set_uint64(request, XPC_LAUNCH_SERVICE_STATS_VERSION, version);
+	}
+
+	xpc_object_t reply = NULL;
+	int transport = xpc_pipe_routine(pipe, request, &reply);
+	xpc_release(request);
+	xpc_release(pipe);
+	if (transport || !reply) {
+		if (reply) {
+			xpc_release(reply);
+		}
+		return EIO;
+	}
+
+	xpc_object_t status = xpc_dictionary_get_value(reply, XPC_PROCESS_ROUTINE_KEY_ERROR);
+	uint64_t error = status && xpc_get_type(status) == XPC_TYPE_UINT64 ? xpc_uint64_get_value(status) : EIO;
+	if (error || !output) {
+		xpc_release(reply);
+	} else {
+		*output = reply;
+	}
+	return error <= INT_MAX ? (int)error : EIO;
+}
+
+XPC_EXPORT
+int launch_service_stats_enable(const char* monitor, uint32_t capacity) {
+	return launchServiceStatsRequest(XPC_LAUNCH_SERVICE_STATS_ENABLE, monitor, capacity, 0, NULL);
+}
+
+XPC_EXPORT
+int launch_service_stats_disable(const char* monitor) {
+	return launchServiceStatsRequest(XPC_LAUNCH_SERVICE_STATS_DISABLE, monitor, 0, 0, NULL);
+}
+
+struct launchServiceStatsRecordV6 {
+	uint64_t spawnTimestamp;
+	uint64_t exitTimestamp;
+	uint32_t labelIndex;
+	int32_t pid;
+	uint32_t timeToRelaunch;
+	uint8_t exitNamespace;
+	uint64_t exitCode;
+	uint32_t lifetimePeakFootprint;
+	uint32_t intervalPeakFootprint;
+	uint8_t reserved[14];
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct launchServiceStatsRecordV6) == 59, "version 6 record size");
+
+struct launchServiceStatsResultV6 {
+	xpc_object_t labels;
+	struct launchServiceStatsRecordV6* records;
+	uint32_t count;
+	uint32_t dropped;
+};
+
+XPC_EXPORT
+int _launch_service_stats_copy_impl(const char* monitor, uint32_t capacity, void* result, uint32_t version) {
+	if (!result || version < 2 || version > 6) {
+		return EINVAL;
+	}
+	xpc_object_t reply = NULL;
+	int error = launchServiceStatsRequest(XPC_LAUNCH_SERVICE_STATS_COPY, monitor, capacity, version, &reply);
+	if (error) {
+		return error;
+	}
+	if (version != 6) {
+		xpc_release(reply);
+		return XPC_LAUNCH_ERROR_ROUTINE_UNAVAILABLE;
+	}
+
+	xpc_object_t labels = xpc_dictionary_get_value(reply, XPC_LAUNCH_SERVICE_STATS_LABELS);
+	xpc_object_t records = xpc_dictionary_get_value(reply, XPC_LAUNCH_SERVICE_STATS_RECORDS);
+	if (!labels || xpc_get_type(labels) != XPC_TYPE_ARRAY || !records || xpc_get_type(records) != XPC_TYPE_ARRAY) {
+		xpc_release(reply);
+		return EIO;
+	}
+	size_t count = xpc_array_get_count(records);
+	size_t labelCount = xpc_array_get_count(labels);
+	uint64_t dropped = xpc_dictionary_get_uint64(reply, XPC_LAUNCH_SERVICE_STATS_DROPPED);
+	if (count > capacity || dropped > UINT32_MAX) {
+		xpc_release(reply);
+		return EIO;
+	}
+
+	struct launchServiceStatsRecordV6* decoded = count ? calloc(count, sizeof(*decoded)) : NULL;
+	if (count && !decoded) {
+		xpc_release(reply);
+		return ENOMEM;
+	}
+	for (size_t i = 0; i < count; ++i) {
+		xpc_object_t record = xpc_array_get_value(records, i);
+		if (!record || xpc_get_type(record) != XPC_TYPE_DICTIONARY) {
+			error = EIO;
+			break;
+		}
+		uint64_t label = xpc_dictionary_get_uint64(record, XPC_LAUNCH_SERVICE_STATS_LABEL_INDEX);
+		uint64_t pid = xpc_dictionary_get_uint64(record, XPC_PROCESS_ROUTINE_KEY_PID);
+		uint64_t exitNamespace = xpc_dictionary_get_uint64(record, XPC_LAUNCH_SERVICE_STATS_EXIT_NAMESPACE);
+		uint64_t timeToRelaunch = xpc_dictionary_get_uint64(record, XPC_LAUNCH_SERVICE_STATS_TIME_TO_RELAUNCH);
+		if (label >= labelCount || label > UINT32_MAX || pid > INT32_MAX || !pid ||
+				exitNamespace > UINT8_MAX || timeToRelaunch > UINT32_MAX || !xpc_array_get_string(labels, label)) {
+			error = EIO;
+			break;
+		}
+		decoded[i] = (struct launchServiceStatsRecordV6){
+			.spawnTimestamp = xpc_dictionary_get_uint64(record, XPC_LAUNCH_SERVICE_STATS_SPAWN_TIME),
+			.exitTimestamp = xpc_dictionary_get_uint64(record, XPC_LAUNCH_SERVICE_STATS_EXIT_TIME),
+			.labelIndex = (uint32_t)label,
+			.pid = (int32_t)pid,
+			.timeToRelaunch = (uint32_t)timeToRelaunch,
+			.exitNamespace = (uint8_t)exitNamespace,
+			.exitCode = xpc_dictionary_get_uint64(record, XPC_LAUNCH_SERVICE_STATS_EXIT_CODE),
+		};
+	}
+	if (error) {
+		free(decoded);
+	} else {
+		*(struct launchServiceStatsResultV6*)result = (struct launchServiceStatsResultV6){
+			.labels = xpc_retain(labels),
+			.records = decoded,
+			.count = (uint32_t)count,
+			.dropped = (uint32_t)dropped,
+		};
+	}
+	xpc_release(reply);
+	return error;
+}
 
 XPC_EXPORT
 int _launch_service_stats_copy_4ppse_impl(struct some_launch_service_stats_struct* launch_service_stats, int type) {
@@ -63,8 +254,12 @@ int launch_add_external_service(int handle, const char* path, xpc_object_t overl
 
 XPC_EXPORT
 int launch_bootout_user_service_4coresim(const char* name) {
-	xpc_stub();
-	return -1;
+	xpc_object_t reply = NULL;
+	int status = user_service_request(name, XPC_PROCESS_REMOVE_USER_SERVICE, &reply);
+	if (reply) {
+		xpc_release(reply);
+	}
+	return status;
 };
 
 XPC_EXPORT
@@ -201,9 +396,19 @@ int launch_set_system_service_enabled(const char* name, bool enabled) {
 
 XPC_EXPORT
 char* launch_version_for_user_service_4coresim(const char* name) {
-	// returns a string that must be freed
-	xpc_stub();
-	return NULL;
+	xpc_object_t reply = NULL;
+	int status = user_service_request(name, XPC_PROCESS_GET_USER_SERVICE_VERSION, &reply);
+	char* result = NULL;
+	if (status == 0) {
+		const char* version = xpc_dictionary_get_string(reply, XPC_PROCESS_ROUTINE_KEY_VERSION);
+		if (version) {
+			result = strdup(version);
+		}
+	}
+	if (reply) {
+		xpc_release(reply);
+	}
+	return result;
 };
 
 xpc_object_t ld2xpc(launch_data_t data);
