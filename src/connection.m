@@ -17,6 +17,7 @@
  * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <mach/notify.h>
 #import <xpc/objects/connection.h>
 #import <xpc/objects/dictionary.h>
 #import <xpc/objects/endpoint.h>
@@ -498,16 +499,21 @@ static void dmxh_async_reply_handler(void* self_context, dispatch_mach_reason_t 
 	switch (reason) {
 		case DISPATCH_MACH_MESSAGE_RECEIVED: {
 			token = xpc_mach_msg_audit_token(header);
+			bool hasAuditToken = token != NULL;
+			// The deserializer consumes the Mach message and its trailer.
+			audit_token_t replyAuditToken;
 
-			if (token) {
-				[self setRemoteCredentials: token];
+			if (hasAuditToken) {
+				replyAuditToken = *token;
+				[self setRemoteCredentials: &replyAuditToken];
 			}
 
 			if (header->msgh_size == sizeof(mach_msg_header_t)) {
-				// if the message is only a header, it means that the remote peer disconnected/crashed
-				xpc_log(connection, "connection %p: async reply handler received empty message due to peer disconnect", this);
+				// A send-once notification ends just this unanswered request.
+				bool unanswered = header->msgh_id == MACH_NOTIFY_SEND_ONCE;
+				xpc_log(connection, "connection %p: async reply handler received an empty message", this);
 				mach_msg_destroy(header);
-				if (this->service_name && !atomic_load_explicit(&this->lookup_failed, memory_order_acquire)) {
+				if (unanswered || (this->service_name && !atomic_load_explicit(&this->lookup_failed, memory_order_acquire))) {
 					result = XPC_ERROR_CONNECTION_INTERRUPTED;
 				} else {
 					result = XPC_ERROR_CONNECTION_INVALID;
@@ -519,6 +525,9 @@ static void dmxh_async_reply_handler(void* self_context, dispatch_mach_reason_t 
 			XPC_CLASS(dictionary)* reply = [XPC_CLASS(deserializer) process: message magic: connection_message_magic(this)];
 			if (!reply) {
 				xpc_abort("failed to deserialize reply");
+			}
+			if (hasAuditToken) {
+				[reply setAssociatedAuditToken: &replyAuditToken];
 			}
 			// QUIRK: a reply reports the connection it arrived on, like a received message does. The documentation covers
 			// only dictionaries received by an event handler and created by xpc_dictionary_create_reply. Evidence:
@@ -1233,6 +1242,11 @@ invalid_out:
 
 - (void)sendMessage: (XPC_CLASS(dictionary)*)contents
 {
+	[self sendMessage: contents requiringReply: NO];
+}
+
+- (void)sendMessage: (XPC_CLASS(dictionary)*)contents requiringReply: (BOOL)requiringReply
+{
 	@autoreleasepool {
 		XPC_THIS_DECL(connection);
 		if (!this->mach_ctx || atomic_load_explicit(&this->lookup_failed, memory_order_acquire)) {
@@ -1243,12 +1257,14 @@ invalid_out:
 		dispatch_mach_reason_t sendResult = 0;
 		mach_error_t sendError = ERR_SUCCESS;
 
-		if (![serializer writeObject: contents]) {
-			xpc_abort("failed to serialize dictionary");
-		}
-
 		@synchronized (contents) {
 			BOOL asReply = contents.isReply;
+			if (requiringReply && !asReply) {
+				return;
+			}
+			if (![serializer writeObject: contents]) {
+				xpc_abort("failed to serialize dictionary");
+			}
 			message = [serializer finalizeWithRemotePort: asReply ? contents.outgoingPort : this->send_port
 			                                   localPort: MACH_PORT_NULL
 			                                     asReply: asReply
@@ -1366,9 +1382,9 @@ invalid_out:
 	header = dispatch_mach_msg_get_msg(reply, NULL);
 
 	if (header->msgh_size == sizeof(mach_msg_header_t)) {
-		// if the message is only a header, it means that the remote peer disconnected/crashed
+		bool unanswered = header->msgh_id == MACH_NOTIFY_SEND_ONCE;
 		mach_msg_destroy(header);
-		if (this->service_name && !atomic_load_explicit(&this->lookup_failed, memory_order_acquire)) {
+		if (unanswered || (this->service_name && !atomic_load_explicit(&this->lookup_failed, memory_order_acquire))) {
 			return XPC_ERROR_CONNECTION_INTERRUPTED;
 		} else {
 			return XPC_ERROR_CONNECTION_INVALID;
@@ -1376,8 +1392,12 @@ invalid_out:
 	}
 
 	audit_token_t* token = xpc_mach_msg_audit_token(header);
-	if (token) {
-		[self setRemoteCredentials: token];
+	bool hasAuditToken = token != NULL;
+	// The deserializer consumes the Mach message and its trailer.
+	audit_token_t replyAuditToken;
+	if (hasAuditToken) {
+		replyAuditToken = *token;
+		[self setRemoteCredentials: &replyAuditToken];
 	}
 
 	@autoreleasepool {
@@ -1386,6 +1406,9 @@ invalid_out:
 		result = [[XPC_CLASS(deserializer) process: reply magic: connection_message_magic(this)] retain];
 		// QUIRK: see dmxh_async_reply_handler
 		result.associatedConnection = self;
+		if (hasAuditToken) {
+			[result setAssociatedAuditToken: &replyAuditToken];
+		}
 	}
 
 	return result;
