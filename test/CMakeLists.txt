@@ -87,21 +87,13 @@ install(TARGETS libxpc_test_pending_reply_after_release DESTINATION libexec/darl
 
 add_subdirectory(framework-service)
 
+# Linked with libxpc.dylib, not xpc_static: the framework's services are found
+# through the dylib's watch of loaded images.
 add_darling_executable(libxpc_test_framework_xpc_services framework-xpc-services.c)
-
-target_link_libraries(libxpc_test_framework_xpc_services
-	xpc_static
-	objc
-)
 
 install(TARGETS libxpc_test_framework_xpc_services DESTINATION libexec/darling/usr/libexec)
 
 add_darling_executable(libxpc_test_framework_xpc_instances framework-xpc-instances.c)
-
-target_link_libraries(libxpc_test_framework_xpc_instances
-	xpc_static
-	objc
-)
 
 install(TARGETS libxpc_test_framework_xpc_instances DESTINATION libexec/darling/usr/libexec)
 
@@ -132,6 +124,9 @@ install(TARGETS libxpc_test_dictionary_reply libxpc_test_dictionary_pipe_reply
 # Receives large data laid out as libxpc on macOS sends it, through the installed libxpc.
 add_darling_executable(libxpc_test_large_data_wire large-data-wire.c)
 install(TARGETS libxpc_test_large_data_wire DESTINATION libexec/darling/usr/libexec)
+
+add_darling_executable(libxpc_test_shmem_unaligned shmem-unaligned.c)
+install(TARGETS libxpc_test_shmem_unaligned DESTINATION libexec/darling/usr/libexec)
 
 
 add_darling_executable(libxpc_test_handler_lifetime handler-lifetime.m)
@@ -180,6 +175,9 @@ target_compile_options(libxpc_test_sync_audit_token PRIVATE
 	-Werror=int-conversion
 )
 install(TARGETS libxpc_test_sync_audit_token DESTINATION libexec/darling/usr/libexec)
+add_darling_executable(libxpc_test_entitlements_for_pid entitlements-for-pid.c)
+target_compile_options(libxpc_test_entitlements_for_pid PRIVATE -U__XPC_BUILDING_XPC__ -Werror=implicit-function-declaration)
+install(TARGETS libxpc_test_entitlements_for_pid DESTINATION libexec/darling/usr/libexec)
 add_darling_executable(libxpc_test_connection_cancel_checkin_race connection-cancel-checkin-race.c)
 
 target_link_libraries(libxpc_test_connection_cancel_checkin_race
