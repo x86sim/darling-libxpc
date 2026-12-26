@@ -97,6 +97,10 @@ add_darling_executable(libxpc_test_framework_xpc_instances framework-xpc-instanc
 
 install(TARGETS libxpc_test_framework_xpc_instances DESTINATION libexec/darling/usr/libexec)
 
+add_darling_executable(libxpc_test_framework_xpc_user_service framework-xpc-user-service.c)
+
+install(TARGETS libxpc_test_framework_xpc_user_service DESTINATION libexec/darling/usr/libexec)
+
 add_darling_executable(libxpc_test_bs_named bs-named.c)
 
 target_link_libraries(libxpc_test_bs_named
@@ -199,6 +203,15 @@ install(TARGETS libxpc_test_connection_cancel_queued_checkin DESTINATION libexec
 add_darling_executable(libxpc_test_uuid_value_equality uuid-value-equality.c)
 install(TARGETS libxpc_test_uuid_value_equality DESTINATION libexec/darling/usr/libexec)
 
+add_darling_executable(libxpc_test_send_cancel_race send-cancel-race.c)
+
+target_link_libraries(libxpc_test_send_cancel_race
+	xpc_static
+	objc
+)
+
+install(TARGETS libxpc_test_send_cancel_race DESTINATION libexec/darling/usr/libexec)
+
 # The libxpc build defines __XPC_BUILDING_XPC__, which makes <xpc/xpc.h> skip <xpc/connection.h>. These tests are clients of the
 # public API: they need the connection declarations, so they are compiled as a client would.
 foreach(xpc_client_test
@@ -206,6 +219,8 @@ foreach(xpc_client_test
 	pending_reply_after_release
 	cancel_notifies_peer
 	framework_xpc_services
+	framework_xpc_instances
+	bs_named
 	reply_remote_connection
 	handler_lifetime
 	handler_race
@@ -214,6 +229,8 @@ foreach(xpc_client_test
 	null_mach_ctx
 	connection_cancel_queued_checkin
 	connection_cancel_checkin_race
+	send_cancel_race
 )
-	target_compile_options(libxpc_test_${xpc_client_test} PRIVATE -U__XPC_BUILDING_XPC__)
+	# An undeclared function returns int, which truncates the object pointers that libxpc returns.
+	target_compile_options(libxpc_test_${xpc_client_test} PRIVATE -U__XPC_BUILDING_XPC__ -Werror=implicit-function-declaration)
 endforeach()
